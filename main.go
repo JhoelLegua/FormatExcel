@@ -3,9 +3,12 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"math"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall/js"
@@ -14,10 +17,20 @@ import (
 )
 
 const (
-	// Escala mínima objetivo en modo automático (80% mantiene fuentes de 10pt en >= 8pt impresos).
-	minAutoLegibleScale = 0.80
-	// Umbral por debajo del cual se advierte pérdida de legibilidad cuando el usuario fuerza modo manual.
-	warnManualScale = 0.72
+	// Piso de legibilidad en modo automático (68%–70% mantiene textos de 10pt totalmente legibles
+	// y permite agrupar columnas irregulares sin dejar páginas a la mitad).
+	minAutoScaleFloor = 0.68
+	// Umbral mínimo deseable de ocupación horizontal de cada página Carta (evita hojas a la mitad).
+	minDesiredPageFill = 0.68
+	// Umbral para advertir pérdida de legibilidad cuando el usuario fuerza modo manual.
+	warnManualScale = 0.68
+)
+
+var (
+	reRowBreaksBlock = regexp.MustCompile(`(?s)<rowBreaks\b[^>]*>.*?</rowBreaks>`)
+	reRowBreaksSelf  = regexp.MustCompile(`<rowBreaks\b[^>]*/>`)
+	reColBreaksBlock = regexp.MustCompile(`(?s)<colBreaks\b[^>]*>.*?</colBreaks>`)
+	reColBreaksSelf  = regexp.MustCompile(`<colBreaks\b[^>]*/>`)
 )
 
 func jsError(msg string) map[string]any {
@@ -26,118 +39,368 @@ func jsError(msg string) map[string]any {
 	}
 }
 
-// estimarAnchoHojaPulgadas calcula el ancho horizontal real ocupado por las columnas con datos
-// usando la métrica interna de Excel (~ (7 * anchoCaracteres + 5) / 96 pulgadas por columna).
-func estimarAnchoHojaPulgadas(f *excelize.File, sheet string) float64 {
-	maxCol := 0
+// limpiarSaltosManualesXLSX elimina etiquetas <colBreaks> y <rowBreaks> heredadas en las hojas XML
+// para evitar que saltos manuales antiguos obliguen a Excel a generar páginas cortadas a la mitad.
+func limpiarSaltosManualesXLSX(inputBytes []byte) []byte {
+	zr, err := zip.NewReader(bytes.NewReader(inputBytes), int64(len(inputBytes)))
+	if err != nil {
+		return inputBytes
+	}
 
-	rows, err := f.Rows(sheet)
-	if err == nil {
-		scannedNonEmptyRows := 0
-		for rows.Next() {
-			cols, colErr := rows.Columns()
-			if colErr != nil {
+	needsClean := false
+	for _, zf := range zr.File {
+		if strings.HasPrefix(zf.Name, "xl/worksheets/sheet") && strings.HasSuffix(zf.Name, ".xml") {
+			rc, openErr := zf.Open()
+			if openErr != nil {
 				continue
 			}
-			// Buscar la última celda con contenido real en la fila.
-			rowLastCol := 0
-			for idx := len(cols) - 1; idx >= 0; idx-- {
-				if strings.TrimSpace(cols[idx]) != "" {
-					rowLastCol = idx + 1
-					break
+			data, readErr := io.ReadAll(rc)
+			_ = rc.Close()
+			if readErr == nil && (bytes.Contains(data, []byte("colBreaks")) || bytes.Contains(data, []byte("rowBreaks"))) {
+				needsClean = true
+				break
+			}
+		}
+	}
+
+	if !needsClean {
+		return inputBytes
+	}
+
+	var outBuf bytes.Buffer
+	zw := zip.NewWriter(&outBuf)
+
+	for _, zf := range zr.File {
+		rc, openErr := zf.Open()
+		if openErr != nil {
+			return inputBytes
+		}
+		data, readErr := io.ReadAll(rc)
+		_ = rc.Close()
+		if readErr != nil {
+			return inputBytes
+		}
+
+		if strings.HasPrefix(zf.Name, "xl/worksheets/sheet") && strings.HasSuffix(zf.Name, ".xml") {
+			data = reRowBreaksBlock.ReplaceAll(data, nil)
+			data = reRowBreaksSelf.ReplaceAll(data, nil)
+			data = reColBreaksBlock.ReplaceAll(data, nil)
+			data = reColBreaksSelf.ReplaceAll(data, nil)
+		}
+
+		hdr := zf.FileHeader
+		hdr.Method = zip.Deflate
+		w, createErr := zw.CreateHeader(&hdr)
+		if createErr != nil {
+			return inputBytes
+		}
+		if _, writeErr := w.Write(data); writeErr != nil {
+			return inputBytes
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		return inputBytes
+	}
+	return outBuf.Bytes()
+}
+
+// extraerColumnaDeRef extrae las letras de columna de una referencia tipo "$A$1" -> columna numérica 1.
+func extraerColumnaDeRef(cellRef string) int {
+	clean := strings.ReplaceAll(strings.TrimSpace(cellRef), "$", "")
+	letters := strings.Builder{}
+	for _, ch := range clean {
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') {
+			letters.WriteRune(ch)
+		} else {
+			break
+		}
+	}
+	if letters.Len() == 0 {
+		return 0
+	}
+	colNum, err := excelize.ColumnNameToNumber(letters.String())
+	if err != nil {
+		return 0
+	}
+	return colNum
+}
+
+// detectarRangoPrintArea obtiene [firstCol, lastCol] si la hoja tiene un área de impresión (_xlnm.Print_Area).
+func detectarRangoPrintArea(f *excelize.File, sheet string) (int, int, bool) {
+	for _, dn := range f.GetDefinedName() {
+		if dn.Name != "_xlnm.Print_Area" {
+			continue
+		}
+		ref := strings.TrimSpace(dn.RefersTo)
+		ref = strings.TrimPrefix(ref, "=")
+
+		matchesSheet := strings.EqualFold(dn.Scope, sheet)
+		if bangIdx := strings.LastIndex(ref, "!"); bangIdx != -1 {
+			sheetPart := strings.Trim(ref[:bangIdx], "'")
+			sheetPart = strings.ReplaceAll(sheetPart, "''", "'")
+			if strings.EqualFold(sheetPart, sheet) {
+				matchesSheet = true
+			} else {
+				matchesSheet = false
+			}
+			ref = ref[bangIdx+1:]
+		}
+
+		if !matchesSheet {
+			continue
+		}
+
+		// Si hay múltiples áreas separadas por coma, considerar el bloque principal.
+		if commaIdx := strings.Index(ref, ","); commaIdx != -1 {
+			ref = ref[:commaIdx]
+		}
+		parts := strings.Split(ref, ":")
+		if len(parts) == 2 {
+			c1 := extraerColumnaDeRef(parts[0])
+			c2 := extraerColumnaDeRef(parts[1])
+			if c1 > 0 && c2 >= c1 {
+				return c1, c2, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// obtenerAnchosColumnasPulgadas devuelve el slice con el ancho real en pulgadas de cada columna visible imprimible.
+func obtenerAnchosColumnasPulgadas(f *excelize.File, sheet string) []float64 {
+	firstCol, lastCol, hasPrintArea := detectarRangoPrintArea(f, sheet)
+
+	if !hasPrintArea {
+		firstCol = 1
+		lastCol = 0
+
+		rows, err := f.Rows(sheet)
+		if err == nil {
+			scanned := 0
+			for rows.Next() {
+				cols, colErr := rows.Columns()
+				if colErr != nil {
+					continue
+				}
+				rowLast := 0
+				for idx := len(cols) - 1; idx >= 0; idx-- {
+					if strings.TrimSpace(cols[idx]) != "" {
+						rowLast = idx + 1
+						break
+					}
+				}
+				if rowLast > lastCol {
+					lastCol = rowLast
+				}
+				if rowLast > 0 {
+					scanned++
+					if scanned >= 300 {
+						break
+					}
 				}
 			}
-			if rowLastCol > maxCol {
-				maxCol = rowLastCol
-			}
-			if rowLastCol > 0 {
-				scannedNonEmptyRows++
-				// Escanear hasta 300 filas con datos basta para detectar todas las columnas de una tabla
-				// sin penalizar memoria ni CPU en archivos muy largos.
-				if scannedNonEmptyRows >= 300 {
-					break
+			_ = rows.Close()
+		}
+
+		// Incluir también celdas combinadas (muy común en encabezados de flujogramas y plantillas).
+		if merges, mErr := f.GetMergeCells(sheet); mErr == nil {
+			for _, mc := range merges {
+				endAxis := mc.GetEndAxis()
+				if cEnd := extraerColumnaDeRef(endAxis); cEnd > lastCol {
+					lastCol = cEnd
 				}
 			}
 		}
-		_ = rows.Close()
+
+		if lastCol <= 0 {
+			lastCol = 1
+		}
 	}
 
-	if maxCol <= 0 {
-		maxCol = 1
-	}
-
-	totalPixels := 0.0
-	for c := 1; c <= maxCol; c++ {
+	widths := make([]float64, 0, lastCol-firstCol+1)
+	for c := firstCol; c <= lastCol; c++ {
 		colName, err := excelize.ColumnNumberToName(c)
 		if err != nil {
 			continue
 		}
+		if visible, vErr := f.GetColVisible(sheet, colName); vErr == nil && !visible {
+			continue
+		}
 		w, err := f.GetColWidth(sheet, colName)
 		if err != nil || w <= 0 {
-			w = 8.43 // Ancho estándar por defecto en Excel
+			w = 8.43
 		}
-		totalPixels += (7.0*w + 5.0)
+		// Conversión métrica interna de Excel: ~(7 * anchoCaracteres + 5) píxeles a 96 DPI.
+		widths = append(widths, (7.0*w+5.0)/96.0)
 	}
 
-	return totalPixels / 96.0
+	if len(widths) == 0 {
+		return []float64{0.67}
+	}
+	return widths
 }
 
-// calcularPaginasYEscala determina cuántas hojas Carta de ancho usar (si requestedWidth == 0 es automático)
-// y qué porcentaje de escala aproximado aplicará Excel tanto al ancho como al alto de las filas.
-func calcularPaginasYEscala(contentWidthIn float64, orientation string, marginLeftRightIn float64, requestedWidth int) (pagesWide int, estimatedScalePct int) {
-	paperWidthIn := 11.0 // Carta Horizontal (11.0" x 8.5")
+type resultadoSimulacion struct {
+	requestedK  int
+	actualPages int
+	scale       float64
+	minFill     float64
+	avgFill     float64
+}
+
+// simularPaginacionExcel emula exactamente cómo Excel agrupa columnas indivisibles de izquierda a derecha
+// cuando se configura FitToWidth = k, calculando qué tan llenas y uniformes quedan todas las páginas.
+func simularPaginacionExcel(colsIn []float64, printableIn float64, k int) resultadoSimulacion {
+	agrupar := func(capacidadIn float64) []float64 {
+		bins := make([]float64, 0, k+2)
+		actual := 0.0
+		for _, w := range colsIn {
+			if actual > 0 && actual+w > capacidadIn+1e-9 {
+				bins = append(bins, actual)
+				actual = w
+			} else {
+				actual += w
+			}
+		}
+		if actual > 0 {
+			bins = append(bins, actual)
+		}
+		return bins
+	}
+
+	bins100 := agrupar(printableIn)
+	if len(bins100) <= k {
+		minFill := 1.0
+		sumFill := 0.0
+		for _, b := range bins100 {
+			fill := math.Min(1.0, b/printableIn)
+			if fill < minFill {
+				minFill = fill
+			}
+			sumFill += fill
+		}
+		return resultadoSimulacion{
+			requestedK:  k,
+			actualPages: len(bins100),
+			scale:       1.0,
+			minFill:     minFill,
+			avgFill:     sumFill / float64(len(bins100)),
+		}
+	}
+
+	maxCol, total := 0.0, 0.0
+	for _, w := range colsIn {
+		if w > maxCol {
+			maxCol = w
+		}
+		total += w
+	}
+
+	lo, hi := maxCol, total
+	for iter := 0; iter < 40; iter++ {
+		mid := (lo + hi) / 2.0
+		if len(agrupar(mid)) <= k {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+
+	bins := agrupar(hi)
+	maxBin := 0.0
+	for _, b := range bins {
+		if b > maxBin {
+			maxBin = b
+		}
+	}
+
+	scale := math.Min(1.0, printableIn/maxBin)
+	minFill := 1.0
+	sumFill := 0.0
+	for _, b := range bins {
+		fill := (b * scale) / printableIn
+		if fill < minFill {
+			minFill = fill
+		}
+		sumFill += fill
+	}
+
+	return resultadoSimulacion{
+		requestedK:  k,
+		actualPages: len(bins),
+		scale:       scale,
+		minFill:     minFill,
+		avgFill:     sumFill / float64(len(bins)),
+	}
+}
+
+// resolverPaginasOptimas elige la cantidad de páginas de ancho (si requestedWidth == 0) maximizando
+// tanto la uniformidad de tamaño entre páginas (sin páginas a la mitad) como la legibilidad del texto.
+func resolverPaginasOptimas(colsIn []float64, orientation string, marginLeftRightIn float64, requestedWidth int) resultadoSimulacion {
+	paperWidthIn := 11.0
 	if orientation == "portrait" {
-		paperWidthIn = 8.5 // Carta Vertical (8.5" x 11.0")
+		paperWidthIn = 8.5
+	}
+	printableIn := paperWidthIn - (2.0 * marginLeftRightIn)
+	if printableIn <= 1.0 {
+		printableIn = paperWidthIn
 	}
 
-	printableWidthIn := paperWidthIn - (2.0 * marginLeftRightIn)
-	if printableWidthIn <= 1.0 {
-		printableWidthIn = paperWidthIn
+	if requestedWidth > 0 {
+		return simularPaginacionExcel(colsIn, printableIn, requestedWidth)
 	}
 
-	if contentWidthIn <= 0.1 {
-		if requestedWidth >= 1 {
-			return requestedWidth, 100
+	// Si toda la tabla entra en 1 sola página Carta con escala >= 72%, no partirla nunca.
+	r1 := simularPaginacionExcel(colsIn, printableIn, 1)
+	if r1.scale >= 0.72 {
+		return r1
+	}
+
+	bestScore := -1e9
+	best := r1
+
+	for k := 1; k <= 12; k++ {
+		r := simularPaginacionExcel(colsIn, printableIn, k)
+		if k > 1 && r.actualPages < k {
+			continue
 		}
-		return 1, 100
-	}
-
-	if requestedWidth <= 0 {
-		// Modo Automático Legible:
-		// Elegir la menor cantidad de páginas de ancho tal que la escala horizontal y vertical
-		// nunca baje de minAutoLegibleScale (80%), evitando además columnas huérfanas sueltas.
-		maxContentPerPageAtMinScale := printableWidthIn / minAutoLegibleScale
-		pagesWide = int(math.Ceil(contentWidthIn / maxContentPerPageAtMinScale))
-		if pagesWide < 1 {
-			pagesWide = 1
+		if r.scale < minAutoScaleFloor {
+			continue
 		}
-		if pagesWide > 15 {
-			pagesWide = 15
+
+		// Función objetivo: prioriza que ninguna página quede a la mitad (minFill alto)
+		// y que el aprovechamiento promedio de las hojas Carta sea uniforme, manteniendo buena escala.
+		score := (r.minFill * 2.2) + (r.avgFill * 1.0) + (math.Min(r.scale, 0.92) * 0.8)
+		if r.minFill < minDesiredPageFill {
+			score -= (minDesiredPageFill - r.minFill) * 5.0
 		}
-	} else {
-		pagesWide = requestedWidth
+
+		if score > bestScore {
+			bestScore = score
+			best = r
+		}
 	}
 
-	rawScale := (float64(pagesWide) * printableWidthIn) / contentWidthIn
-	if rawScale > 1.0 {
-		// Excel con FitToPage nunca agranda por encima del 100%, mantiene tamaño natural 100%.
-		rawScale = 1.0
-	}
-	estimatedScalePct = int(math.Round(rawScale * 100.0))
-	if estimatedScalePct < 10 {
-		estimatedScalePct = 10
+	if bestScore < -1e8 {
+		// Respaldo para sábanas extremadamente anchas (>12 páginas incluso al 68%).
+		total := 0.0
+		for _, w := range colsIn {
+			total += w
+		}
+		fallbackK := int(math.Ceil(total / (printableIn / minAutoScaleFloor)))
+		if fallbackK < 1 {
+			fallbackK = 1
+		}
+		if fallbackK > 15 {
+			fallbackK = 15
+		}
+		return simularPaginacionExcel(colsIn, printableIn, fallbackK)
 	}
 
-	return pagesWide, estimatedScalePct
+	return best
 }
 
-// formatearExcelGo recibe desde JavaScript:
-//   - args[0]: Uint8Array con los bytes del archivo .xlsx original
-//   - args[1]: int con la cantidad de hojas de ancho (0 = Automático legible por hoja, 1..10 = Manual)
-//   - args[2]: string con la orientación ("landscape" o "portrait")
-//
-// Devuelve un Uint8Array con el archivo .xlsx formateado (con propiedades informativas .resumen y .alertaLegibilidad),
-// o un objeto { error: "..." } si ocurre algún fallo.
 func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -160,7 +423,6 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 		return jsError("el archivo recibido está vacío")
 	}
 
-	// requestedWidth == 0 activa el cálculo automático legible por cada pestaña.
 	requestedWidth := args[1].Int()
 	if requestedWidth < 0 {
 		requestedWidth = 0
@@ -179,15 +441,18 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 		return jsError("no se pudieron copiar todos los bytes del archivo a memoria WASM")
 	}
 
-	f, err := excelize.OpenReader(bytes.NewReader(inputBytes))
+	// Limpiar saltos manuales heredados (<colBreaks> / <rowBreaks>) antes de abrir el libro.
+	cleanedBytes := limpiarSaltosManualesXLSX(inputBytes)
+	inputBytes = nil
+
+	f, err := excelize.OpenReader(bytes.NewReader(cleanedBytes))
 	if err != nil {
 		return jsError(fmt.Sprintf("no se pudo abrir el archivo .xlsx (verifique que no esté dañado ni protegido con contraseña): %v", err))
 	}
 	defer func() {
 		_ = f.Close()
 	}()
-
-	inputBytes = nil
+	cleanedBytes = nil
 
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
@@ -196,33 +461,45 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 
 	fitToPage := true
 	paperSize := 1   // 1 = Tamaño Carta (US Letter 8.5" x 11")
-	fitToHeight := 0 // 0 = Alto automático hacia abajo (sin aplastar filas)
+	fitToHeight := 0 // 0 = Alto automático hacia abajo
 	pageOrder := "overThenDown"
-	marginBody := 0.2 // ~0.5 cm
-	marginHF := 0.1   // Encabezado y pie de página
+	marginBody := 0.2
+	marginHF := 0.1
 	viewMode := "pageBreakPreview"
 
 	resumenHojas := make([]string, 0, len(sheets))
-	hojasBajaEscala := make([]string, 0)
+	alertas := make([]string, 0)
 
 	for _, sheet := range sheets {
-		contentWidthIn := estimarAnchoHojaPulgadas(f, sheet)
-		sheetFitWidth, scalePct := calcularPaginasYEscala(contentWidthIn, orientation, marginBody, requestedWidth)
+		colWidths := obtenerAnchosColumnasPulgadas(f, sheet)
+		sim := resolverPaginasOptimas(colWidths, orientation, marginBody, requestedWidth)
 
-		if float64(scalePct)/100.0 < warnManualScale {
-			hojasBajaEscala = append(hojasBajaEscala, fmt.Sprintf("%s (~%d%%)", sheet, scalePct))
+		sheetFitWidth := sim.requestedK
+		scalePct := int(math.Round(sim.scale * 100.0))
+		if scalePct < 10 {
+			scalePct = 10
+		}
+		minFillPct := int(math.Round(sim.minFill * 100.0))
+
+		if sim.scale < warnManualScale {
+			alertas = append(alertas, fmt.Sprintf("escala baja en %s (~%d%%)", sheet, scalePct))
+		}
+		if sim.actualPages > 1 && sim.minFill < 0.62 {
+			alertas = append(alertas, fmt.Sprintf("página estrecha en %s (~%d%% de hoja Carta por columna ancha indivisible)", sheet, minFillPct))
 		}
 
-		resumenHojas = append(resumenHojas, fmt.Sprintf("%s: %d pág. ancho (escala ~%d%%)", sheet, sheetFitWidth, scalePct))
+		if sim.actualPages > 1 {
+			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: %d págs. ancho (escala ~%d%%, llenado mín. ~%d%%)", sheet, sheetFitWidth, scalePct, minFillPct))
+		} else {
+			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: 1 pág. ancho (escala ~%d%%)", sheet, scalePct))
+		}
 
-		// 3.1 Activar ajuste de página.
 		if err := f.SetSheetProps(sheet, &excelize.SheetPropsOptions{
 			FitToPage: &fitToPage,
 		}); err != nil {
 			return jsError(fmt.Sprintf("error al activar ajuste de página en la hoja %q: %v", sheet, err))
 		}
 
-		// 3.2 Configurar tamaño Carta, orientación, escala en mosaico y orden "overThenDown".
 		if err := f.SetPageLayout(sheet, &excelize.PageLayoutOptions{
 			Size:        &paperSize,
 			Orientation: &orientation,
@@ -233,7 +510,6 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 			return jsError(fmt.Sprintf("error al configurar diseño de página en la hoja %q: %v", sheet, err))
 		}
 
-		// 3.3 Configurar márgenes estrechos (0.2" cuerpo, 0.1" encabezado/pie).
 		if err := f.SetPageMargins(sheet, &excelize.PageLayoutMarginsOptions{
 			Left:   &marginBody,
 			Right:  &marginBody,
@@ -245,7 +521,6 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 			return jsError(fmt.Sprintf("error al configurar márgenes en la hoja %q: %v", sheet, err))
 		}
 
-		// 3.4 Activar vista previa de salto de página (líneas azules al abrir en Excel).
 		if err := f.SetSheetView(sheet, 0, &excelize.ViewOptions{
 			View: &viewMode,
 		}); err != nil {
@@ -262,13 +537,9 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 	jsOut := js.Global().Get("Uint8Array").New(len(outBytes))
 	js.CopyBytesToJS(jsOut, outBytes)
 
-	// Adjuntar metadatos de diagnóstico sin alterar el tipo Uint8Array devuelto.
 	jsOut.Set("resumen", strings.Join(resumenHojas, " · "))
-	if len(hojasBajaEscala) > 0 {
-		jsOut.Set("alertaLegibilidad", fmt.Sprintf(
-			"Atención de legibilidad: el ancho manual redujo la letra por debajo del 72%% en %s. Usa «Automático (Legible)» o aumenta las hojas de ancho para leer mejor.",
-			strings.Join(hojasBajaEscala, ", "),
-		))
+	if len(alertas) > 0 {
+		jsOut.Set("alertaLegibilidad", "Aviso de formato: "+strings.Join(alertas, "; ")+". Recomendación: usa «Automático inteligente» en orientación Horizontal para equilibrar páginas.")
 	} else {
 		jsOut.Set("alertaLegibilidad", "")
 	}

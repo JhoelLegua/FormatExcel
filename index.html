@@ -661,10 +661,10 @@
         <div class="field">
           <label for="widthMode">Ajuste de hojas de ancho</label>
           <select id="widthMode">
-            <option value="auto" selected>Automático inteligente (Garantiza letra legible)</option>
+            <option value="auto" selected>Automático inteligente (Páginas parejas + letra legible)</option>
             <option value="manual">Manual (Fijar número exacto: 1 a 10 hojas)</option>
           </select>
-          <span id="widthModeHelp" class="field-help">Calcula pestaña por pestaña cuántas páginas de ancho necesita sin achicar de más la letra.</span>
+          <span id="widthModeHelp" class="field-help">Simula las columnas reales de cada pestaña para evitar páginas a la mitad y mantener buena letra.</span>
         </div>
 
         <div id="manualWidthField" class="field hidden">
@@ -810,13 +810,13 @@
         if (isAuto) {
           manualWidthField.classList.add("hidden");
           widthModeHelp.textContent =
-            "Calcula pestaña por pestaña cuántas páginas de ancho necesita sin achicar de más la letra.";
+            "Simula las columnas reales de cada pestaña para evitar páginas a la mitad y mantener buena letra.";
           previewTitle.textContent =
-            "Carta " + (isLandscape ? "Horizontal" : "Vertical") + " · Ancho Automático";
+            "Carta " + (isLandscape ? "Horizontal" : "Vertical") + " · Ancho Automático Equilibrado";
           legibilityBadge.className = "legibility-pill";
-          legibilityBadge.textContent = "Legibilidad protegida (escala ≥ 80%)";
+          legibilityBadge.textContent = "Páginas equilibradas + letra legible";
           legendWidthItem.innerHTML =
-            "<strong>Ancho inteligente:</strong> Mide las columnas de cada pestaña por separado (1 pág. si es angosta; 2, 3 o más si tiene muchas columnas).";
+            "<strong>Sin páginas a la mitad:</strong> Limpia saltos manuales antiguos y elige el número de hojas que mejor rellena cada página Carta sin dejar franjas angostas.";
         } else {
           manualWidthField.classList.remove("hidden");
           widthModeHelp.textContent =
