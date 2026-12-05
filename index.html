@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Formateador Excel a Mosaico Carta — Procesamiento Local WASM</title>
-  <meta name="description" content="Formatea lotes de archivos Excel (.xlsx) para impresión en mosaico tamaño Carta directamente en tu navegador con Go y WebAssembly." />
+  <meta name="description" content="Formatea lotes de archivos Excel (.xlsx) para impresión en mosaico tamaño Carta con ajuste inteligente de legibilidad directamente en tu navegador." />
   <style>
     :root {
       --bg: #f4f6f9;
@@ -17,6 +17,7 @@
       --primary: #1d6f42;
       --primary-hover: #165934;
       --primary-soft: #ecfdf5;
+      --accent-blue: #1d4ed8;
       --warning-bg: #fffbeb;
       --warning-border: #f59e0b;
       --warning-text: #92400e;
@@ -45,7 +46,7 @@
     }
 
     .container {
-      max-width: 780px;
+      max-width: 820px;
       margin: 0 auto;
     }
 
@@ -130,7 +131,7 @@
     }
 
     .section-title {
-      font-size: 1rem;
+      font-size: 1.02rem;
       font-weight: 600;
       margin-bottom: 14px;
       color: var(--text);
@@ -318,9 +319,9 @@
     /* Controles de configuración */
     .controls-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
       gap: 16px;
-      margin-bottom: 16px;
+      margin-bottom: 18px;
     }
 
     .field {
@@ -338,7 +339,7 @@
     .field select {
       width: 100%;
       padding: 10px 12px;
-      font-size: 0.95rem;
+      font-size: 0.94rem;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--surface);
@@ -352,9 +353,87 @@
       border-color: var(--primary);
     }
 
+    .field.hidden {
+      display: none;
+    }
+
     .field-help {
       font-size: 0.8rem;
       color: var(--text-muted);
+    }
+
+    /* Vista previa gráfica en Canvas */
+    .preview-panel {
+      display: grid;
+      grid-template-columns: minmax(260px, 1.15fr) 1fr;
+      gap: 18px;
+      align-items: center;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+
+    .canvas-wrapper {
+      background: #e2e8f0;
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      border: 1px solid #cbd5e1;
+    }
+
+    #layoutCanvas {
+      width: 100%;
+      max-width: 390px;
+      height: auto;
+      display: block;
+      border-radius: 4px;
+    }
+
+    .preview-legend {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    .legend-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .legibility-pill {
+      display: inline-block;
+      align-self: flex-start;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--success-bg);
+      color: var(--success-text);
+      border: 1px solid #86efac;
+    }
+
+    .legibility-pill.manual-warn {
+      background: var(--warning-bg);
+      color: var(--warning-text);
+      border-color: #fcd34d;
+    }
+
+    .legend-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .legend-list li strong {
+      color: var(--text);
     }
 
     .specs-summary {
@@ -439,7 +518,7 @@
 
     .result-info {
       min-width: 0;
-      flex: 1 1 260px;
+      flex: 1 1 280px;
     }
 
     .result-filename {
@@ -452,6 +531,23 @@
       font-size: 0.82rem;
       color: var(--text-muted);
       margin-top: 2px;
+    }
+
+    .result-details {
+      font-size: 0.79rem;
+      color: #334155;
+      margin-top: 4px;
+    }
+
+    .result-legibility-warn {
+      margin-top: 6px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--warning-bg);
+      border: 1px solid #fcd34d;
+      color: var(--warning-text);
+      font-size: 0.79rem;
+      font-weight: 500;
     }
 
     .result-item.success .result-status {
@@ -487,7 +583,10 @@
       margin-top: 12px;
     }
 
-    @media (max-width: 520px) {
+    @media (max-width: 680px) {
+      .preview-panel {
+        grid-template-columns: 1fr;
+      }
       .card {
         padding: 18px;
       }
@@ -508,7 +607,7 @@
         </div>
       </div>
       <p class="subtitle">
-        Prepara tus libros <strong>.xlsx</strong> para impresión en mosaico en todas sus pestañas. Todo ocurre en tu equipo: ningún archivo se sube a internet.
+        Prepara tus libros <strong>.xlsx</strong> para impresión legible en mosaico en todas sus pestañas. Todo ocurre en tu navegador: ningún archivo se sube a internet.
       </p>
     </header>
 
@@ -545,29 +644,60 @@
       </div>
     </section>
 
-    <!-- Paso 2: Configuración y procesamiento -->
+    <!-- Paso 2: Configuración y vista previa visual -->
     <section class="card" aria-labelledby="configTitle">
-      <h2 id="configTitle" class="section-title">2. Configura el mosaico de impresión</h2>
+      <h2 id="configTitle" class="section-title">2. Configura orientación, ancho y legibilidad</h2>
 
       <div class="controls-grid">
         <div class="field">
-          <label for="pagesWide">Hojas de ancho</label>
-          <input type="number" id="pagesWide" min="1" max="10" step="1" value="2" />
-          <span class="field-help">Mínimo 1, máximo 10. El alto hacia abajo se ajusta automáticamente.</span>
+          <label for="orientation">Orientación de la hoja Carta</label>
+          <select id="orientation">
+            <option value="landscape" selected>Horizontal — 27,9 × 21,6 cm (Tablas anchas)</option>
+            <option value="portrait">Vertical — 21,6 × 27,9 cm (Tablas angostas)</option>
+          </select>
+          <span class="field-help">Define si cada página física se imprime acostada o de pie.</span>
         </div>
 
         <div class="field">
-          <label for="orientation">Orientación de página</label>
-          <select id="orientation">
-            <option value="landscape" selected>Horizontal</option>
-            <option value="portrait">Vertical</option>
+          <label for="widthMode">Ajuste de hojas de ancho</label>
+          <select id="widthMode">
+            <option value="auto" selected>Automático inteligente (Garantiza letra legible)</option>
+            <option value="manual">Manual (Fijar número exacto: 1 a 10 hojas)</option>
           </select>
-          <span class="field-help">Se aplicará a todas las pestañas inferiores del documento.</span>
+          <span id="widthModeHelp" class="field-help">Calcula pestaña por pestaña cuántas páginas de ancho necesita sin achicar de más la letra.</span>
+        </div>
+
+        <div id="manualWidthField" class="field hidden">
+          <label for="pagesWide">Cantidad fija de hojas de ancho</label>
+          <input type="number" id="pagesWide" min="1" max="10" step="1" value="2" />
+          <span class="field-help">Mínimo 1, máximo 10 hojas horizontales por fila del mosaico.</span>
+        </div>
+      </div>
+
+      <!-- Esquema visual en Canvas -->
+      <div class="preview-panel" aria-label="Esquema visual de cómo se divide la tabla en páginas Carta">
+        <div class="canvas-wrapper">
+          <canvas id="layoutCanvas" width="390" height="235"></canvas>
+        </div>
+        <div class="preview-legend">
+          <div id="previewTitle" class="legend-title">Esquema de impresión en mosaico</div>
+          <span id="legibilityBadge" class="legibility-pill">Legibilidad protegida (escala ≥ 80%)</span>
+          <ul class="legend-list">
+            <li id="legendWidthItem">
+              <strong>Ancho por pestaña:</strong> Se mide el ancho real de las columnas de cada pestaña (ej. 1 pág. para resúmenes cortos, 2–3 págs. para sábanas grandes).
+            </li>
+            <li>
+              <strong>Alto legible hacia abajo:</strong> Excel aplica la misma escala al ancho y al alto; al proteger el ancho, <strong>las filas nunca se aplastan</strong> y fluyen hacia abajo con letra nítida.
+            </li>
+            <li>
+              <strong>Orden de hojas (líneas azules):</strong> Imprime primero hacia la derecha (<strong>Pág. 1 → Pág. 2</strong>) y luego baja al siguiente bloque de filas.
+            </li>
+          </ul>
         </div>
       </div>
 
       <div class="specs-summary">
-        <strong>Ajustes automáticos incluidos:</strong> Papel <strong>Carta</strong> &bull; Orden de impresión <strong>hacia la derecha y luego abajo</strong> &bull; Márgenes estrechos (<strong>0,5 cm</strong> laterales/verticales y <strong>0,25 cm</strong> encabezado/pie) &bull; Vista <strong>Salto de página</strong> activada.
+        <strong>Ajustes incluidos en todas las pestañas:</strong> Papel <strong>Carta</strong> &bull; Márgenes estrechos (<strong>0,5 cm</strong> bordes y <strong>0,25 cm</strong> encabezado/pie) &bull; Vista <strong>Salto de página</strong> activada al abrir en Excel.
       </div>
 
       <button type="button" id="processBtn" class="btn-primary" disabled>
@@ -583,7 +713,7 @@
     </section>
 
     <footer>
-      Procesamiento 100% local con Go + WebAssembly (`excelize/v2`) &bull; Optimizado para equipos de bajos recursos.
+      Procesamiento 100% local con Go + WebAssembly (<code>excelize/v2</code>) &bull; Optimizado para equipos de bajos recursos.
     </footer>
   </div>
 
@@ -612,8 +742,15 @@
       const selectedCountText = document.getElementById("selectedCountText");
       const selectedList = document.getElementById("selectedList");
       const clearFilesBtn = document.getElementById("clearFilesBtn");
-      const pagesWideInput = document.getElementById("pagesWide");
       const orientationSelect = document.getElementById("orientation");
+      const widthModeSelect = document.getElementById("widthMode");
+      const widthModeHelp = document.getElementById("widthModeHelp");
+      const manualWidthField = document.getElementById("manualWidthField");
+      const pagesWideInput = document.getElementById("pagesWide");
+      const layoutCanvas = document.getElementById("layoutCanvas");
+      const previewTitle = document.getElementById("previewTitle");
+      const legibilityBadge = document.getElementById("legibilityBadge");
+      const legendWidthItem = document.getElementById("legendWidthItem");
       const processBtn = document.getElementById("processBtn");
       const resultsCard = document.getElementById("resultsCard");
       const progressText = document.getElementById("progressText");
@@ -651,6 +788,247 @@
         }
         alertBox.textContent = message;
         alertBox.className = "alert visible " + (type || "warning");
+      }
+
+      function clampPagesWide() {
+        let val = parseInt(pagesWideInput.value, 10);
+        if (isNaN(val) || val < 1) val = 1;
+        if (val > 10) val = 10;
+        pagesWideInput.value = String(val);
+        return val;
+      }
+
+      // Dibuja en el <canvas> cómo queda dividida una tabla Excel sobre páginas Carta reales
+      function renderLayoutPreview() {
+        if (!layoutCanvas || !layoutCanvas.getContext) return;
+
+        const isAuto = widthModeSelect.value === "auto";
+        const isLandscape = orientationSelect.value !== "portrait";
+        const manualCols = clampPagesWide();
+
+        // Actualizar textos explicativos del panel lateral
+        if (isAuto) {
+          manualWidthField.classList.add("hidden");
+          widthModeHelp.textContent =
+            "Calcula pestaña por pestaña cuántas páginas de ancho necesita sin achicar de más la letra.";
+          previewTitle.textContent =
+            "Carta " + (isLandscape ? "Horizontal" : "Vertical") + " · Ancho Automático";
+          legibilityBadge.className = "legibility-pill";
+          legibilityBadge.textContent = "Legibilidad protegida (escala ≥ 80%)";
+          legendWidthItem.innerHTML =
+            "<strong>Ancho inteligente:</strong> Mide las columnas de cada pestaña por separado (1 pág. si es angosta; 2, 3 o más si tiene muchas columnas).";
+        } else {
+          manualWidthField.classList.remove("hidden");
+          widthModeHelp.textContent =
+            "Fuerza exactamente el mismo número de hojas de ancho en todas las pestañas.";
+          previewTitle.textContent =
+            "Carta " +
+            (isLandscape ? "Horizontal" : "Vertical") +
+            " · " +
+            manualCols +
+            (manualCols === 1 ? " hoja de ancho" : " hojas de ancho");
+
+          if (manualCols === 1) {
+            legibilityBadge.className = "legibility-pill manual-warn";
+            legibilityBadge.textContent = "1 hoja fija: cuidado en tablas muy anchas";
+          } else {
+            legibilityBadge.className = "legibility-pill";
+            legibilityBadge.textContent =
+              "Modo manual fijo (" + manualCols + " hojas de ancho)";
+          }
+          legendWidthItem.innerHTML =
+            "<strong>Ancho fijo manual:</strong> Todas las columnas se comprimirán para caber en <strong>" +
+            manualCols +
+            (manualCols === 1 ? " hoja Carta" : " hojas Carta") +
+            "</strong> de ancho (te avisaremos si alguna pestaña pierde legibilidad).";
+        }
+
+        // Configurar resolución nítida para pantallas HiDPI / Retina
+        const cssW = 390;
+        const cssH = 235;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (layoutCanvas.width !== cssW * dpr || layoutCanvas.height !== cssH * dpr) {
+          layoutCanvas.width = cssW * dpr;
+          layoutCanvas.height = cssH * dpr;
+        }
+
+        const ctx = layoutCanvas.getContext("2d");
+        ctx.save();
+        ctx.scale(dpr, dpr);
+
+        // Fondo de mesa de trabajo tipo vista Salto de Página de Excel
+        ctx.fillStyle = "#dbe4ee";
+        ctx.fillRect(0, 0, cssW, cssH);
+
+        // En el diagrama mostramos hasta 4 columnas visuales para mantener claridad; si eligió >4 indicamos "+N"
+        const colsToDraw = isAuto ? 2 : Math.min(manualCols, 4);
+        const rowsToDraw = 2;
+
+        // Proporción real hoja Carta: 11 : 8.5 (landscape) o 8.5 : 11 (portrait)
+        const pageAspect = isLandscape ? 11 / 8.5 : 8.5 / 11;
+
+        const padTop = 28;
+        const padBottom = 26;
+        const padSides = 24;
+        const availW = cssW - padSides * 2;
+        const availH = cssH - padTop - padBottom;
+
+        // Calcular tamaño de cada página individual dentro del área disponible
+        let pageH = availH / rowsToDraw;
+        let pageW = pageH * pageAspect;
+        if (pageW * colsToDraw > availW) {
+          pageW = availW / colsToDraw;
+          pageH = pageW / pageAspect;
+        }
+
+        const gridW = pageW * colsToDraw;
+        const gridH = pageH * rowsToDraw;
+        const startX = Math.round((cssW - gridW) / 2);
+        const startY = Math.round(padTop + (availH - gridH) / 2);
+
+        // Sombra suave del bloque de hojas Carta
+        ctx.fillStyle = "rgba(15, 23, 42, 0.12)";
+        ctx.fillRect(startX + 3, startY + 4, gridW, gridH);
+
+        // Papel blanco Carta
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(startX, startY, gridW, gridH);
+
+        // Dibujar contenido simulado de tabla Excel (encabezado verde + filas legibles)
+        const marginPx = Math.max(4, Math.round(pageW * 0.05));
+        for (let r = 0; r < rowsToDraw; r++) {
+          for (let c = 0; c < colsToDraw; c++) {
+            const px = startX + c * pageW;
+            const py = startY + r * pageH;
+            const innerX = px + marginPx;
+            const innerY = py + marginPx;
+            const innerW = pageW - marginPx * 2;
+            const innerH = pageH - marginPx * 2;
+
+            // Recuadro tenue de margen estrecho (0.5 cm)
+            ctx.strokeStyle = "#e2e8f0";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(innerX, innerY, innerW, innerH);
+
+            // Encabezado de tabla en la fila superior de páginas
+            let rowStartY = innerY + 3;
+            if (r === 0) {
+              ctx.fillStyle = "#1d6f42";
+              ctx.fillRect(innerX + 1, innerY + 1, innerW - 2, 10);
+              rowStartY = innerY + 15;
+            }
+
+            // Líneas horizontales simulando datos legibles
+            const lineStep = (!isAuto && manualCols === 1) ? 5 : 7;
+            ctx.strokeStyle = "#cbd5e1";
+            ctx.lineWidth = (!isAuto && manualCols === 1) ? 1.2 : 2;
+            for (let ly = rowStartY; ly < innerY + innerH - 4; ly += lineStep) {
+              ctx.beginPath();
+              ctx.moveTo(innerX + 3, ly);
+              ctx.lineTo(innerX + innerW - 3, ly);
+              ctx.stroke();
+            }
+
+            // Divisiones verticales de columnas de datos
+            const subCols = 3;
+            ctx.strokeStyle = "#f1f5f9";
+            ctx.lineWidth = 1;
+            for (let sc = 1; sc < subCols; sc++) {
+              const scX = innerX + (innerW / subCols) * sc;
+              ctx.beginPath();
+              ctx.moveTo(scX, innerY + 1);
+              ctx.lineTo(scX, innerY + innerH - 1);
+              ctx.stroke();
+            }
+
+            // Marca de agua "Pág. X" al estilo Excel Page Break Preview
+            const pageNumber = isAuto
+              ? r * colsToDraw + c + 1
+              : r * manualCols + c + 1;
+            ctx.fillStyle = "rgba(29, 78, 216, 0.24)";
+            ctx.font = "bold " + Math.max(11, Math.round(pageH * 0.17)) + "px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            let label = "Pág. " + pageNumber;
+            if (!isAuto && manualCols > 4 && c === colsToDraw - 1) {
+              label = "… Pág. " + (r * manualCols + manualCols);
+            }
+            ctx.fillText(label, px + pageW / 2, py + pageH / 2 + 2);
+          }
+        }
+
+        // Borde exterior azul sólido (área de impresión activa en Excel)
+        ctx.strokeStyle = "#1d4ed8";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(startX, startY, gridW, gridH);
+
+        // Líneas azules punteadas de salto de página (internas)
+        ctx.save();
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 4]);
+
+        for (let c = 1; c < colsToDraw; c++) {
+          const x = Math.round(startX + c * pageW);
+          ctx.beginPath();
+          ctx.moveTo(x, startY);
+          ctx.lineTo(x, startY + gridH);
+          ctx.stroke();
+        }
+
+        for (let r = 1; r < rowsToDraw; r++) {
+          const y = Math.round(startY + r * pageH);
+          ctx.beginPath();
+          ctx.moveTo(startX, y);
+          ctx.lineTo(startX + gridW, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Flecha sutil de orden de impresión (1 -> 2 hacia la derecha) si hay >=2 columnas
+        if (colsToDraw >= 2) {
+          const arrowY = startY + pageH * 0.28;
+          const arrowX1 = startX + pageW * 0.72;
+          const arrowX2 = startX + pageW * 1.28;
+          ctx.strokeStyle = "#1d4ed8";
+          ctx.fillStyle = "#1d4ed8";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(arrowX1, arrowY);
+          ctx.lineTo(arrowX2, arrowY);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(arrowX2, arrowY);
+          ctx.lineTo(arrowX2 - 5, arrowY - 3.5);
+          ctx.lineTo(arrowX2 - 5, arrowY + 3.5);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Cota superior: Ancho
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "600 11.5px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const topLabel = isAuto
+          ? "← Ancho AUTO por pestaña (1, 2, 3… hojas Carta según columnas) →"
+          : "← Ancho fijo: " +
+            manualCols +
+            (manualCols === 1 ? " hoja Carta" : " hojas Carta") +
+            " →";
+        ctx.fillText(topLabel, cssW / 2, 14);
+
+        // Cota inferior: Alto automático hacia abajo
+        ctx.fillStyle = "#334155";
+        ctx.font = "600 11px system-ui, sans-serif";
+        ctx.fillText(
+          "↓ Alto automático hacia abajo (tantas hojas Carta como filas tenga la tabla) ↓",
+          cssW / 2,
+          cssH - 12
+        );
+
+        ctx.restore();
       }
 
       function updateProcessButtonState() {
@@ -793,14 +1171,6 @@
         document.body.removeChild(a);
       }
 
-      function clampPagesWide() {
-        let val = parseInt(pagesWideInput.value, 10);
-        if (isNaN(val) || val < 1) val = 1;
-        if (val > 10) val = 10;
-        pagesWideInput.value = String(val);
-        return val;
-      }
-
       // Eventos de selección de archivos y Drag & Drop
       dropzone.addEventListener("click", function () {
         if (!isProcessing) fileInput.click();
@@ -842,23 +1212,27 @@
         renderSelectedFiles();
       });
 
-      pagesWideInput.addEventListener("change", clampPagesWide);
+      orientationSelect.addEventListener("change", renderLayoutPreview);
+      widthModeSelect.addEventListener("change", renderLayoutPreview);
+      pagesWideInput.addEventListener("input", renderLayoutPreview);
+      pagesWideInput.addEventListener("change", renderLayoutPreview);
 
       // Procesamiento secuencial uno por uno (mínimo consumo de RAM y CPU)
       processBtn.addEventListener("click", async function () {
         if (!wasmReady || isProcessing || selectedFiles.length === 0) return;
 
-        const pagesWide = clampPagesWide();
+        // 0 indica al motor Go usar el cálculo automático legible hoja por hoja
+        const pagesWideParam = widthModeSelect.value === "auto" ? 0 : clampPagesWide();
         const orientation = orientationSelect.value === "portrait" ? "portrait" : "landscape";
 
         isProcessing = true;
         dropzone.classList.add("disabled");
         clearFilesBtn.disabled = true;
-        pagesWideInput.disabled = true;
         orientationSelect.disabled = true;
+        widthModeSelect.disabled = true;
+        pagesWideInput.disabled = true;
         renderSelectedFiles();
 
-        // Liberar Blobs anteriores antes de iniciar un nuevo lote
         revokePreviousBlobs();
         resultsList.innerHTML = "";
         resultsCard.classList.add("visible");
@@ -886,7 +1260,7 @@
           li.appendChild(info);
           resultsList.appendChild(li);
 
-          rowElements.push({ li: li, title: title, status: status });
+          rowElements.push({ li: li, info: info, title: title, status: status });
         }
 
         let successCount = 0;
@@ -897,18 +1271,16 @@
 
           progressText.textContent =
             "Procesando archivo " + (i + 1) + " de " + total + ": " + currentFile.name + "...";
-          row.status.textContent = "Formateando hojas en memoria...";
+          row.status.textContent = "Calculando ancho legible y formateando pestañas...";
 
-          // Ceder un ciclo al navegador para actualizar la interfaz en PCs modestas
           await sleep(50);
 
           try {
             const arrayBuffer = await currentFile.arrayBuffer();
             let inputBytes = new Uint8Array(arrayBuffer);
 
-            const output = window.formatearExcelGo(inputBytes, pagesWide, orientation);
+            const output = window.formatearExcelGo(inputBytes, pagesWideParam, orientation);
 
-            // Soltar referencia inmediata al buffer de entrada
             inputBytes = null;
 
             if (
@@ -924,6 +1296,10 @@
               throw new Error("El motor WASM no devolvió bytes válidos para este archivo.");
             }
 
+            const resumen = typeof output.resumen === "string" ? output.resumen : "";
+            const alertaLegibilidad =
+              typeof output.alertaLegibilidad === "string" ? output.alertaLegibilidad : "";
+
             const outputName = buildCartaFilename(currentFile.name);
             const blob = new Blob([output], {
               type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -935,7 +1311,20 @@
             row.title.textContent = outputName;
             row.status.textContent = "Formateado con éxito — descarga iniciada automáticamente.";
 
-            // Botón de descarga individual de respaldo
+            if (resumen) {
+              const detailDiv = document.createElement("div");
+              detailDiv.className = "result-details";
+              detailDiv.textContent = "Pestañas: " + resumen;
+              row.info.appendChild(detailDiv);
+            }
+
+            if (alertaLegibilidad) {
+              const warnDiv = document.createElement("div");
+              warnDiv.className = "result-legibility-warn";
+              warnDiv.textContent = alertaLegibilidad;
+              row.info.appendChild(warnDiv);
+            }
+
             const downloadLink = document.createElement("a");
             downloadLink.href = blobUrl;
             downloadLink.download = outputName;
@@ -943,11 +1332,9 @@
             downloadLink.textContent = "Descargar";
             row.li.appendChild(downloadLink);
 
-            // Disparar descarga directa sin comprimir en ZIP
             triggerDirectDownload(blobUrl, outputName);
             successCount++;
 
-            // Pausa de 300ms entre descargas para evitar bloqueos en Chrome / Edge
             if (i < total - 1) {
               await sleep(DOWNLOAD_DELAY_MS);
             }
@@ -968,8 +1355,9 @@
         isProcessing = false;
         dropzone.classList.remove("disabled");
         clearFilesBtn.disabled = false;
-        pagesWideInput.disabled = false;
         orientationSelect.disabled = false;
+        widthModeSelect.disabled = false;
+        pagesWideInput.disabled = false;
         renderSelectedFiles();
       });
 
@@ -1008,7 +1396,6 @@
             wasmResult = await WebAssembly.instantiate(bytes, go.importObject);
           }
 
-          // Ejecutar el binario Go en segundo plano (queda escuchando llamadas JS)
           go.run(wasmResult.instance);
 
           if (typeof window.formatearExcelGo !== "function") {
@@ -1034,6 +1421,7 @@
       }
 
       window.addEventListener("beforeunload", revokePreviousBlobs);
+      renderLayoutPreview();
       initWasm();
     })();
   </script>

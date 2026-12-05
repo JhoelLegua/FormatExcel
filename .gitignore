@@ -1,6 +1,7 @@
 # Artefactos generados localmente y por Air
 dist/
 tmp/
+ejemplos_prueba/
 main.wasm
 wasm_exec.js
 *.exe
