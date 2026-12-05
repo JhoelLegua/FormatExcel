@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Formateador Excel a Mosaico Carta — Procesamiento Local WASM</title>
+  <meta name="description" content="Formatea lotes de archivos Excel (.xlsx) para impresión en mosaico tamaño Carta directamente en tu navegador con Go y WebAssembly." />
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #cbd5e1;
+      --border-subtle: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #1d6f42;
+      --primary-hover: #165934;
+      --primary-soft: #ecfdf5;
+      --warning-bg: #fffbeb;
+      --warning-border: #f59e0b;
+      --warning-text: #92400e;
+      --error-bg: #fef2f2;
+      --error-border: #ef4444;
+      --error-text: #991b1b;
+      --success-bg: #f0fdf4;
+      --success-border: #22c55e;
+      --success-text: #166534;
+      --radius: 12px;
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px 16px 48px;
+    }
+
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    header {
+      margin-bottom: 20px;
+    }
+
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    h1 {
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .subtitle {
+      font-size: 0.95rem;
+      color: var(--text-muted);
+    }
+
+    /* Indicador de estado del motor WASM */
+    .wasm-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+      border: 1px solid var(--border);
+    }
+
+    .wasm-badge.ready {
+      background: var(--success-bg);
+      color: var(--success-text);
+      border-color: #86efac;
+    }
+
+    .wasm-badge.error {
+      background: var(--error-bg);
+      color: var(--error-text);
+      border-color: #fca5a5;
+    }
+
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #64748b;
+      flex-shrink: 0;
+    }
+
+    .wasm-badge.loading .status-dot {
+      background: #d97706;
+    }
+
+    .wasm-badge.ready .status-dot {
+      background: #16a34a;
+    }
+
+    .wasm-badge.error .status-dot {
+      background: #dc2626;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+
+    .section-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+      color: var(--text);
+    }
+
+    /* Zona Drag & Drop */
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-alt);
+      padding: 28px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .dropzone:hover,
+    .dropzone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .dropzone.disabled {
+      opacity: 0.6;
+      pointer-events: none;
+    }
+
+    .dropzone-icon {
+      width: 42px;
+      height: 42px;
+      margin: 0 auto 10px;
+      color: var(--primary);
+    }
+
+    .dropzone-title {
+      font-weight: 600;
+      font-size: 1rem;
+      margin-bottom: 4px;
+    }
+
+    .dropzone-hint {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+
+    .btn-secondary {
+      display: inline-block;
+      background: var(--surface);
+      color: var(--primary);
+      border: 1px solid var(--primary);
+      padding: 8px 16px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      border-radius: 8px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+
+    .btn-secondary:hover {
+      background: var(--primary-soft);
+    }
+
+    input[type="file"] {
+      display: none;
+    }
+
+    /* Alertas y avisos */
+    .alert {
+      display: none;
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      border-left: 4px solid transparent;
+    }
+
+    .alert.visible {
+      display: block;
+    }
+
+    .alert.warning {
+      background: var(--warning-bg);
+      border-left-color: var(--warning-border);
+      color: var(--warning-text);
+    }
+
+    .alert.error {
+      background: var(--error-bg);
+      border-left-color: var(--error-border);
+      color: var(--error-text);
+    }
+
+    /* Lista de archivos seleccionados */
+    .selected-box {
+      display: none;
+      margin-top: 16px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 14px;
+    }
+
+    .selected-box.visible {
+      display: block;
+    }
+
+    .selected-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      color: #dc2626;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: underline;
+    }
+
+    .link-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .selected-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .selected-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      font-size: 0.88rem;
+    }
+
+    .file-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-size {
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      flex-shrink: 0;
+    }
+
+    .remove-file-btn {
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .remove-file-btn:hover {
+      border-color: #dc2626;
+      color: #dc2626;
+    }
+
+    /* Controles de configuración */
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field label {
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+
+    .field input[type="number"],
+    .field select {
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .field input[type="number"]:focus,
+    .field select:focus {
+      outline: 2px solid var(--primary);
+      outline-offset: 1px;
+      border-color: var(--primary);
+    }
+
+    .field-help {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .specs-summary {
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      margin-bottom: 18px;
+    }
+
+    .specs-summary strong {
+      color: var(--text);
+    }
+
+    .btn-primary {
+      width: 100%;
+      background: var(--primary);
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 13px 20px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+
+    .btn-primary:disabled {
+      background: #94a3b8;
+      cursor: not-allowed;
+    }
+
+    /* Resultados de procesamiento */
+    .results-card {
+      display: none;
+    }
+
+    .results-card.visible {
+      display: block;
+    }
+
+    .progress-text {
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+    }
+
+    .results-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .result-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-alt);
+    }
+
+    .result-item.success {
+      background: var(--success-bg);
+      border-color: #bbf7d0;
+    }
+
+    .result-item.error {
+      background: var(--error-bg);
+      border-color: #fecaca;
+    }
+
+    .result-info {
+      min-width: 0;
+      flex: 1 1 260px;
+    }
+
+    .result-filename {
+      font-weight: 600;
+      font-size: 0.92rem;
+      word-break: break-word;
+    }
+
+    .result-status {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .result-item.success .result-status {
+      color: var(--success-text);
+    }
+
+    .result-item.error .result-status {
+      color: var(--error-text);
+    }
+
+    .btn-download {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--primary);
+      color: #ffffff;
+      text-decoration: none;
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .btn-download:hover {
+      background: var(--primary-hover);
+    }
+
+    footer {
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 12px;
+    }
+
+    @media (max-width: 520px) {
+      .card {
+        padding: 18px;
+      }
+      h1 {
+        font-size: 1.3rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="header-top">
+        <h1>Formateador Excel a Mosaico (Carta)</h1>
+        <div id="wasmStatus" class="wasm-badge loading" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="wasmStatusText">Cargando motor WebAssembly...</span>
+        </div>
+      </div>
+      <p class="subtitle">
+        Prepara tus libros <strong>.xlsx</strong> para impresión en mosaico en todas sus pestañas. Todo ocurre en tu equipo: ningún archivo se sube a internet.
+      </p>
+    </header>
+
+    <!-- Paso 1: Carga de archivos -->
+    <section class="card" aria-labelledby="uploadTitle">
+      <h2 id="uploadTitle" class="section-title">1. Selecciona tus archivos Excel (máximo 5 por lote)</h2>
+
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Arrastrar archivos .xlsx o hacer clic para seleccionar">
+        <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="12" y1="18" x2="12" y2="12"></line>
+          <polyline points="9 15 12 12 15 15"></polyline>
+        </svg>
+        <p class="dropzone-title">Arrastra tus archivos .xlsx aquí</p>
+        <p class="dropzone-hint">o selecciónalos desde tu computadora (hasta 5 archivos simultáneos)</p>
+        <span class="btn-secondary">Elegir archivos .xlsx</span>
+        <input
+          type="file"
+          id="fileInput"
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          multiple
+        />
+      </div>
+
+      <div id="alertBox" class="alert" role="alert"></div>
+
+      <div id="selectedBox" class="selected-box">
+        <div class="selected-header">
+          <span id="selectedCountText">0 archivos seleccionados</span>
+          <button type="button" id="clearFilesBtn" class="link-btn">Vaciar selección</button>
+        </div>
+        <ul id="selectedList" class="selected-list"></ul>
+      </div>
+    </section>
+
+    <!-- Paso 2: Configuración y procesamiento -->
+    <section class="card" aria-labelledby="configTitle">
+      <h2 id="configTitle" class="section-title">2. Configura el mosaico de impresión</h2>
+
+      <div class="controls-grid">
+        <div class="field">
+          <label for="pagesWide">Hojas de ancho</label>
+          <input type="number" id="pagesWide" min="1" max="10" step="1" value="2" />
+          <span class="field-help">Mínimo 1, máximo 10. El alto hacia abajo se ajusta automáticamente.</span>
+        </div>
+
+        <div class="field">
+          <label for="orientation">Orientación de página</label>
+          <select id="orientation">
+            <option value="landscape" selected>Horizontal</option>
+            <option value="portrait">Vertical</option>
+          </select>
+          <span class="field-help">Se aplicará a todas las pestañas inferiores del documento.</span>
+        </div>
+      </div>
+
+      <div class="specs-summary">
+        <strong>Ajustes automáticos incluidos:</strong> Papel <strong>Carta</strong> &bull; Orden de impresión <strong>hacia la derecha y luego abajo</strong> &bull; Márgenes estrechos (<strong>0,5 cm</strong> laterales/verticales y <strong>0,25 cm</strong> encabezado/pie) &bull; Vista <strong>Salto de página</strong> activada.
+      </div>
+
+      <button type="button" id="processBtn" class="btn-primary" disabled>
+        Esperando motor WebAssembly...
+      </button>
+    </section>
+
+    <!-- Paso 3: Descargas y estado -->
+    <section id="resultsCard" class="card results-card" aria-labelledby="resultsTitle">
+      <h2 id="resultsTitle" class="section-title">3. Estado del procesamiento y descargas</h2>
+      <p id="progressText" class="progress-text"></p>
+      <ul id="resultsList" class="results-list"></ul>
+    </section>
+
+    <footer>
+      Procesamiento 100% local con Go + WebAssembly (`excelize/v2`) &bull; Optimizado para equipos de bajos recursos.
+    </footer>
+  </div>
+
+  <!-- Carga con ruta relativa compatible con subdirectorios de GitHub Pages -->
+  <script src="./wasm_exec.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      const MAX_FILES = 5;
+      const DOWNLOAD_DELAY_MS = 300;
+
+      // Estado de la aplicación
+      let wasmReady = false;
+      let isProcessing = false;
+      let selectedFiles = [];
+      let activeBlobUrls = [];
+
+      // Referencias al DOM
+      const wasmStatus = document.getElementById("wasmStatus");
+      const wasmStatusText = document.getElementById("wasmStatusText");
+      const dropzone = document.getElementById("dropzone");
+      const fileInput = document.getElementById("fileInput");
+      const alertBox = document.getElementById("alertBox");
+      const selectedBox = document.getElementById("selectedBox");
+      const selectedCountText = document.getElementById("selectedCountText");
+      const selectedList = document.getElementById("selectedList");
+      const clearFilesBtn = document.getElementById("clearFilesBtn");
+      const pagesWideInput = document.getElementById("pagesWide");
+      const orientationSelect = document.getElementById("orientation");
+      const processBtn = document.getElementById("processBtn");
+      const resultsCard = document.getElementById("resultsCard");
+      const progressText = document.getElementById("progressText");
+      const resultsList = document.getElementById("resultsList");
+
+      function sleep(ms) {
+        return new Promise(function (resolve) {
+          setTimeout(resolve, ms);
+        });
+      }
+
+      function formatBytes(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+      }
+
+      function buildCartaFilename(originalName) {
+        const base = originalName.replace(/\.xlsx$/i, "");
+        return base + "_CARTA.xlsx";
+      }
+
+      function revokePreviousBlobs() {
+        for (let i = 0; i < activeBlobUrls.length; i++) {
+          URL.revokeObjectURL(activeBlobUrls[i]);
+        }
+        activeBlobUrls = [];
+      }
+
+      function showAlert(message, type) {
+        if (!message) {
+          alertBox.textContent = "";
+          alertBox.className = "alert";
+          return;
+        }
+        alertBox.textContent = message;
+        alertBox.className = "alert visible " + (type || "warning");
+      }
+
+      function updateProcessButtonState() {
+        if (!wasmReady) {
+          processBtn.disabled = true;
+          return;
+        }
+        if (isProcessing) {
+          processBtn.disabled = true;
+          processBtn.textContent = "Procesando archivos secuencialmente...";
+          return;
+        }
+        if (selectedFiles.length === 0) {
+          processBtn.disabled = true;
+          processBtn.textContent = "Selecciona al menos un archivo .xlsx";
+          return;
+        }
+        const label = selectedFiles.length === 1
+          ? "Formatear y descargar 1 archivo (_CARTA.xlsx)"
+          : "Formatear y descargar " + selectedFiles.length + " archivos (_CARTA.xlsx)";
+        processBtn.disabled = false;
+        processBtn.textContent = label;
+      }
+
+      function renderSelectedFiles() {
+        selectedList.innerHTML = "";
+
+        if (selectedFiles.length === 0) {
+          selectedBox.classList.remove("visible");
+          updateProcessButtonState();
+          return;
+        }
+
+        selectedBox.classList.add("visible");
+        selectedCountText.textContent =
+          selectedFiles.length + (selectedFiles.length === 1 ? " archivo listo" : " archivos listos") + " (máx. " + MAX_FILES + ")";
+
+        selectedFiles.forEach(function (file, index) {
+          const li = document.createElement("li");
+          li.className = "selected-item";
+
+          const meta = document.createElement("div");
+          meta.className = "file-meta";
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "file-name";
+          nameSpan.textContent = file.name;
+          nameSpan.title = file.name;
+
+          const sizeSpan = document.createElement("span");
+          sizeSpan.className = "file-size";
+          sizeSpan.textContent = "(" + formatBytes(file.size) + ")";
+
+          meta.appendChild(nameSpan);
+          meta.appendChild(sizeSpan);
+
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "remove-file-btn";
+          removeBtn.textContent = "Quitar";
+          removeBtn.disabled = isProcessing;
+          removeBtn.addEventListener("click", function () {
+            if (isProcessing) return;
+            selectedFiles.splice(index, 1);
+            renderSelectedFiles();
+          });
+
+          li.appendChild(meta);
+          li.appendChild(removeBtn);
+          selectedList.appendChild(li);
+        });
+
+        updateProcessButtonState();
+      }
+
+      function handleIncomingFiles(fileList) {
+        if (isProcessing || !fileList || fileList.length === 0) return;
+
+        const rawFiles = Array.from(fileList);
+        const validXlsx = [];
+        const rejectedNames = [];
+
+        for (let i = 0; i < rawFiles.length; i++) {
+          const f = rawFiles[i];
+          if (/\.xlsx$/i.test(f.name)) {
+            validXlsx.push(f);
+          } else {
+            rejectedNames.push(f.name);
+          }
+        }
+
+        const warnings = [];
+
+        if (rejectedNames.length > 0) {
+          warnings.push(
+            "Se omitieron " +
+              rejectedNames.length +
+              " archivo(s) porque no tienen formato .xlsx (" +
+              rejectedNames.join(", ") +
+              ")."
+          );
+        }
+
+        if (validXlsx.length === 0) {
+          showAlert(
+            warnings.join(" ") || "Debes seleccionar archivos con extensión .xlsx.",
+            "error"
+          );
+          return;
+        }
+
+        if (validXlsx.length > MAX_FILES) {
+          warnings.push(
+            "Seleccionaste " +
+              validXlsx.length +
+              " archivos .xlsx. Por límite de lote y cuidado de memoria, solo se tomaron los primeros " +
+              MAX_FILES +
+              " archivos."
+          );
+        }
+
+        selectedFiles = validXlsx.slice(0, MAX_FILES);
+
+        if (warnings.length > 0) {
+          showAlert(warnings.join(" "), "warning");
+        } else {
+          showAlert("", "");
+        }
+
+        renderSelectedFiles();
+      }
+
+      function triggerDirectDownload(blobUrl, filename) {
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = filename;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+
+      function clampPagesWide() {
+        let val = parseInt(pagesWideInput.value, 10);
+        if (isNaN(val) || val < 1) val = 1;
+        if (val > 10) val = 10;
+        pagesWideInput.value = String(val);
+        return val;
+      }
+
+      // Eventos de selección de archivos y Drag & Drop
+      dropzone.addEventListener("click", function () {
+        if (!isProcessing) fileInput.click();
+      });
+
+      dropzone.addEventListener("keydown", function (e) {
+        if ((e.key === "Enter" || e.key === " ") && !isProcessing) {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+
+      fileInput.addEventListener("change", function (e) {
+        handleIncomingFiles(e.target.files);
+        fileInput.value = "";
+      });
+
+      dropzone.addEventListener("dragover", function (e) {
+        e.preventDefault();
+        if (!isProcessing) dropzone.classList.add("dragover");
+      });
+
+      dropzone.addEventListener("dragleave", function () {
+        dropzone.classList.remove("dragover");
+      });
+
+      dropzone.addEventListener("drop", function (e) {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+        if (!isProcessing && e.dataTransfer && e.dataTransfer.files) {
+          handleIncomingFiles(e.dataTransfer.files);
+        }
+      });
+
+      clearFilesBtn.addEventListener("click", function () {
+        if (isProcessing) return;
+        selectedFiles = [];
+        showAlert("", "");
+        renderSelectedFiles();
+      });
+
+      pagesWideInput.addEventListener("change", clampPagesWide);
+
+      // Procesamiento secuencial uno por uno (mínimo consumo de RAM y CPU)
+      processBtn.addEventListener("click", async function () {
+        if (!wasmReady || isProcessing || selectedFiles.length === 0) return;
+
+        const pagesWide = clampPagesWide();
+        const orientation = orientationSelect.value === "portrait" ? "portrait" : "landscape";
+
+        isProcessing = true;
+        dropzone.classList.add("disabled");
+        clearFilesBtn.disabled = true;
+        pagesWideInput.disabled = true;
+        orientationSelect.disabled = true;
+        renderSelectedFiles();
+
+        // Liberar Blobs anteriores antes de iniciar un nuevo lote
+        revokePreviousBlobs();
+        resultsList.innerHTML = "";
+        resultsCard.classList.add("visible");
+
+        const total = selectedFiles.length;
+        const rowElements = [];
+
+        for (let i = 0; i < total; i++) {
+          const li = document.createElement("li");
+          li.className = "result-item";
+
+          const info = document.createElement("div");
+          info.className = "result-info";
+
+          const title = document.createElement("div");
+          title.className = "result-filename";
+          title.textContent = selectedFiles[i].name;
+
+          const status = document.createElement("div");
+          status.className = "result-status";
+          status.textContent = "En cola...";
+
+          info.appendChild(title);
+          info.appendChild(status);
+          li.appendChild(info);
+          resultsList.appendChild(li);
+
+          rowElements.push({ li: li, title: title, status: status });
+        }
+
+        let successCount = 0;
+
+        for (let i = 0; i < total; i++) {
+          const currentFile = selectedFiles[i];
+          const row = rowElements[i];
+
+          progressText.textContent =
+            "Procesando archivo " + (i + 1) + " de " + total + ": " + currentFile.name + "...";
+          row.status.textContent = "Formateando hojas en memoria...";
+
+          // Ceder un ciclo al navegador para actualizar la interfaz en PCs modestas
+          await sleep(50);
+
+          try {
+            const arrayBuffer = await currentFile.arrayBuffer();
+            let inputBytes = new Uint8Array(arrayBuffer);
+
+            const output = window.formatearExcelGo(inputBytes, pagesWide, orientation);
+
+            // Soltar referencia inmediata al buffer de entrada
+            inputBytes = null;
+
+            if (
+              output &&
+              typeof output === "object" &&
+              "error" in output &&
+              !(output instanceof Uint8Array)
+            ) {
+              throw new Error(output.error);
+            }
+
+            if (!(output instanceof Uint8Array) || output.byteLength === 0) {
+              throw new Error("El motor WASM no devolvió bytes válidos para este archivo.");
+            }
+
+            const outputName = buildCartaFilename(currentFile.name);
+            const blob = new Blob([output], {
+              type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            });
+            const blobUrl = URL.createObjectURL(blob);
+            activeBlobUrls.push(blobUrl);
+
+            row.li.className = "result-item success";
+            row.title.textContent = outputName;
+            row.status.textContent = "Formateado con éxito — descarga iniciada automáticamente.";
+
+            // Botón de descarga individual de respaldo
+            const downloadLink = document.createElement("a");
+            downloadLink.href = blobUrl;
+            downloadLink.download = outputName;
+            downloadLink.className = "btn-download";
+            downloadLink.textContent = "Descargar";
+            row.li.appendChild(downloadLink);
+
+            // Disparar descarga directa sin comprimir en ZIP
+            triggerDirectDownload(blobUrl, outputName);
+            successCount++;
+
+            // Pausa de 300ms entre descargas para evitar bloqueos en Chrome / Edge
+            if (i < total - 1) {
+              await sleep(DOWNLOAD_DELAY_MS);
+            }
+          } catch (err) {
+            row.li.className = "result-item error";
+            row.status.textContent =
+              "Error: " + (err && err.message ? err.message : String(err));
+          }
+        }
+
+        progressText.textContent =
+          "Proceso finalizado: " +
+          successCount +
+          " de " +
+          total +
+          " archivo(s) formateado(s) correctamente. Si el navegador bloqueó alguna descarga automática, usa el botón «Descargar» correspondiente.";
+
+        isProcessing = false;
+        dropzone.classList.remove("disabled");
+        clearFilesBtn.disabled = false;
+        pagesWideInput.disabled = false;
+        orientationSelect.disabled = false;
+        renderSelectedFiles();
+      });
+
+      // Inicialización del motor Go WebAssembly usando rutas relativas
+      async function initWasm() {
+        try {
+          if (typeof Go === "undefined") {
+            throw new Error(
+              "No se encontró ./wasm_exec.js. Asegúrate de desplegar con GitHub Actions o compilar el proyecto."
+            );
+          }
+
+          const go = new Go();
+          let wasmResult;
+
+          if ("instantiateStreaming" in WebAssembly) {
+            try {
+              wasmResult = await WebAssembly.instantiateStreaming(
+                fetch("./main.wasm"),
+                go.importObject
+              );
+            } catch (_) {
+              const resp = await fetch("./main.wasm");
+              if (!resp.ok) {
+                throw new Error("No se pudo descargar ./main.wasm (HTTP " + resp.status + ")");
+              }
+              const bytes = await resp.arrayBuffer();
+              wasmResult = await WebAssembly.instantiate(bytes, go.importObject);
+            }
+          } else {
+            const resp = await fetch("./main.wasm");
+            if (!resp.ok) {
+              throw new Error("No se pudo descargar ./main.wasm (HTTP " + resp.status + ")");
+            }
+            const bytes = await resp.arrayBuffer();
+            wasmResult = await WebAssembly.instantiate(bytes, go.importObject);
+          }
+
+          // Ejecutar el binario Go en segundo plano (queda escuchando llamadas JS)
+          go.run(wasmResult.instance);
+
+          if (typeof window.formatearExcelGo !== "function") {
+            throw new Error("La función formatearExcelGo no fue registrada por el módulo WASM.");
+          }
+
+          wasmReady = true;
+          wasmStatus.className = "wasm-badge ready";
+          wasmStatusText.textContent = "Motor Go WASM listo";
+          updateProcessButtonState();
+        } catch (err) {
+          wasmReady = false;
+          wasmStatus.className = "wasm-badge error";
+          wasmStatusText.textContent = "Error al cargar motor WASM";
+          processBtn.disabled = true;
+          processBtn.textContent = "Motor WebAssembly no disponible";
+          showAlert(
+            "No se pudo inicializar el motor WebAssembly: " +
+              (err && err.message ? err.message : String(err)),
+            "error"
+          );
+        }
+      }
+
+      window.addEventListener("beforeunload", revokePreviousBlobs);
+      initWasm();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+# Artefactos generados localmente y por Air
+dist/
+tmp/
+main.wasm
+wasm_exec.js
+*.exe
