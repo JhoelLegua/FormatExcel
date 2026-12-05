@@ -24,6 +24,9 @@ const (
 	minDesiredPageFill = 0.68
 	// Umbral para advertir pérdida de legibilidad cuando el usuario fuerza modo manual.
 	warnManualScale = 0.68
+	// Máxima fracción del alto de página que pueden ocupar las filas repetidas (Print_Titles).
+	// Si las superan, se desactivan para que quepan varias filas de datos por página.
+	maxTitlesPageShare = 0.30
 )
 
 var (
@@ -239,6 +242,101 @@ func obtenerAnchosColumnasPulgadas(f *excelize.File, sheet string) []float64 {
 		return []float64{0.67}
 	}
 	return widths
+}
+
+// infoTitulos describe el defined name _xlnm.Print_Titles (filas/columnas repetidas) de una hoja.
+type infoTitulos struct {
+	found    bool
+	rowStart int
+	rowEnd   int
+	colsPart string // parte de columnas repetidas (ej. $A:$B), se conserva siempre
+}
+
+// detectarTitulosRepetidos lee _xlnm.Print_Titles de la hoja (formato "'Hoja'!$1:$11" o "'Hoja'!$A:$B,'Hoja'!$1:$11").
+func detectarTitulosRepetidos(f *excelize.File, sheet string) infoTitulos {
+	info := infoTitulos{}
+	for _, dn := range f.GetDefinedName() {
+		if dn.Name != "_xlnm.Print_Titles" || !strings.EqualFold(dn.Scope, sheet) {
+			continue
+		}
+		for _, part := range strings.Split(strings.TrimPrefix(strings.TrimSpace(dn.RefersTo), "="), ",") {
+			ref := part
+			if bang := strings.LastIndex(ref, "!"); bang != -1 {
+				ref = ref[bang+1:]
+			}
+			ref = strings.ReplaceAll(strings.TrimSpace(ref), "$", "")
+			bounds := strings.Split(ref, ":")
+			if len(bounds) != 2 {
+				continue
+			}
+			var r1, r2 int
+			if _, e1 := fmt.Sscanf(bounds[0], "%d", &r1); e1 == nil {
+				if _, e2 := fmt.Sscanf(bounds[1], "%d", &r2); e2 == nil && r1 > 0 && r2 >= r1 {
+					info.found = true
+					info.rowStart, info.rowEnd = r1, r2
+					continue
+				}
+			}
+			// Parte de columnas repetidas: se conserva tal cual.
+			info.colsPart = "'" + strings.ReplaceAll(sheet, "'", "''") + "'!$" + bounds[0] + ":$" + bounds[1]
+		}
+	}
+	return info
+}
+
+// alturaFilasPulgadas suma la altura visible de las filas [r1, r2] en pulgadas a escala 100%.
+func alturaFilasPulgadas(f *excelize.File, sheet string, r1, r2 int) float64 {
+	totalPt := 0.0
+	for r := r1; r <= r2; r++ {
+		if vis, err := f.GetRowVisible(sheet, r); err == nil && !vis {
+			continue
+		}
+		h, err := f.GetRowHeight(sheet, r)
+		if err != nil || h <= 0 {
+			h = 15
+		}
+		totalPt += h
+	}
+	return totalPt / 72.0
+}
+
+// quitarTitulosFilasRepetidas elimina solo las filas repetidas, conservando columnas repetidas si existían.
+func quitarTitulosFilasRepetidas(f *excelize.File, sheet string, info infoTitulos) error {
+	if err := f.DeleteDefinedName(&excelize.DefinedName{Name: "_xlnm.Print_Titles", Scope: sheet}); err != nil {
+		return err
+	}
+	if info.colsPart != "" {
+		return f.SetDefinedName(&excelize.DefinedName{Name: "_xlnm.Print_Titles", RefersTo: info.colsPart, Scope: sheet})
+	}
+	return nil
+}
+
+// estimarPaginasAlto reparte las filas imprimibles (sin partir filas) y devuelve cuántas páginas de alto salen
+// y cuál es la fila más alta (en pulgadas ya escaladas).
+func estimarPaginasAlto(f *excelize.File, sheet string, firstRow, lastRow int, scale, pageHIn, titlesScaledIn float64) (pages int, tallestRowIn float64) {
+	cur := 0.0
+	pages = 1
+	for r := firstRow; r <= lastRow; r++ {
+		if vis, err := f.GetRowVisible(sheet, r); err == nil && !vis {
+			continue
+		}
+		h, err := f.GetRowHeight(sheet, r)
+		if err != nil || h <= 0 {
+			h = 15
+		}
+		hIn := h / 72.0 * scale
+		if hIn > tallestRowIn {
+			tallestRowIn = hIn
+		}
+		cap := pageHIn - titlesScaledIn
+		if cur > 0 && cur+hIn > cap {
+			pages++
+			cur = hIn
+		} else {
+			cur += hIn
+		}
+	}
+	return pages, tallestRowIn
 }
 
 type resultadoSimulacion struct {
@@ -481,6 +579,36 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 		}
 		minFillPct := int(math.Round(sim.minFill * 100.0))
 
+		// Alto: las filas repetidas en cada página (Print_Titles) no deben consumir la página.
+		pageHIn := 8.5 - 2.0*marginBody
+		if orientation == "portrait" {
+			pageHIn = 11.0 - 2.0*marginBody
+		}
+		titulos := detectarTitulosRepetidos(f, sheet)
+		titlesScaledIn := 0.0
+		notaTitulos := ""
+		if titulos.found {
+			titlesScaledIn = alturaFilasPulgadas(f, sheet, titulos.rowStart, titulos.rowEnd) * sim.scale
+			if titlesScaledIn > maxTitlesPageShare*pageHIn {
+				if rmErr := quitarTitulosFilasRepetidas(f, sheet, titulos); rmErr == nil {
+					notaTitulos = fmt.Sprintf(", filas repetidas 1-%d desactivadas por ocupar %d%% del alto de página", titulos.rowEnd, int(math.Round(titlesScaledIn/pageHIn*100)))
+					titlesScaledIn = 0
+				}
+			}
+		}
+		lastRow := 1
+		if dims, dErr := f.GetSheetDimension(sheet); dErr == nil && dims != "" {
+			parts := strings.Split(dims, ":")
+			end := parts[len(parts)-1]
+			if _, rowN, cErr := excelize.CellNameToCoordinates(end); cErr == nil && rowN > lastRow {
+				lastRow = rowN
+			}
+		}
+		pagesTall, tallestRowIn := estimarPaginasAlto(f, sheet, 1, lastRow, sim.scale, pageHIn, titlesScaledIn)
+		if tallestRowIn > pageHIn-titlesScaledIn {
+			alertas = append(alertas, fmt.Sprintf("hay una fila más alta que la página en %s (Excel no puede partir filas)", sheet))
+		}
+
 		if sim.scale < warnManualScale {
 			alertas = append(alertas, fmt.Sprintf("escala baja en %s (~%d%%)", sheet, scalePct))
 		}
@@ -489,9 +617,9 @@ func formatearExcelGo(_ js.Value, args []js.Value) (result any) {
 		}
 
 		if sim.actualPages > 1 {
-			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: %d págs. ancho (escala ~%d%%, llenado mín. ~%d%%)", sheet, sheetFitWidth, scalePct, minFillPct))
+			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: %d págs. ancho × ~%d de alto (escala ~%d%%, llenado mín. ~%d%%%s)", sheet, sheetFitWidth, pagesTall, scalePct, minFillPct, notaTitulos))
 		} else {
-			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: 1 pág. ancho (escala ~%d%%)", sheet, scalePct))
+			resumenHojas = append(resumenHojas, fmt.Sprintf("%s: 1 pág. ancho × ~%d de alto (escala ~%d%%%s)", sheet, pagesTall, scalePct, notaTitulos))
 		}
 
 		if err := f.SetSheetProps(sheet, &excelize.SheetPropsOptions{
